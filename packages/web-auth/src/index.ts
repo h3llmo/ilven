@@ -52,8 +52,15 @@ export async function initAuth(opts: { requireLogin?: boolean } = {}): Promise<I
 
   const params = new URLSearchParams(location.search);
   if (params.has("code") && params.has("state")) {
-    const u = await mgr.signinRedirectCallback();
-    const back = typeof u.state === "string" && u.state.startsWith(location.origin) ? u.state : base;
+    // A return address opened again (reload, back button, a mobile browser restoring the tab) carries a code that was
+    // already used: ignore it and carry on with the session we have, or sign in again below.
+    let back = base;
+    try {
+      const u = await mgr.signinRedirectCallback();
+      if (typeof u.state === "string" && u.state.startsWith(location.origin)) back = u.state;
+    } catch (e) {
+      console.warn("[ilven] stale sign-in return ignored", e);
+    }
     history.replaceState(null, "", back);
   }
 

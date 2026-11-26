@@ -6,7 +6,14 @@ type Pt = [number, number];
 
 const A = "/apps/homework-cleaner/api";
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
-const auth: IlvenAuth = await initAuth({ requireLogin: true });
+const auth: IlvenAuth = await initAuth({ requireLogin: true }).catch((e: unknown) => {
+  // Never leave a page that looks alive but does nothing.
+  const s = $("status");
+  s.hidden = false;
+  s.classList.add("error");
+  s.textContent = `Sign-in failed (${e instanceof Error ? e.message : String(e)}). Reload the page.`;
+  throw e;
+});
 $("who").textContent = auth.name ?? "";
 $("logout").onclick = () => void auth.logout();
 
