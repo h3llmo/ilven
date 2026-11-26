@@ -5,6 +5,7 @@ import { Confirmations } from "./confirm.ts";
 import { runChat, type Preset } from "./core.ts";
 import { connectConnex } from "./mcp-client.ts";
 import { languageModel, type ProviderConfig } from "./providers.ts";
+import { RateLimit, runVisionTask, visionTaskBody } from "./tasks.ts";
 
 const NEVLI = env("NEVLI_INTERNAL_URL", "http://nevli:3001");
 const internalToken = secret("ILVEN_INTERNAL_TOKEN");
@@ -87,6 +88,42 @@ app.post("/ai/api/chat", async (req) => {
     throw e;
   } finally {
     await caller.close();
+  }
+});
+
+// ---------- AI service for apps (§6) ----------
+// Internal route: the gateway only forwards /ai/api/*, so only backends on the compose network reach it. The app proves
+// itself with its secret (checked by Nevli), the user with their live login; Nevli releases the provider only for an
+// integration an admin allowed. No tools, no actions; request and answer content are never logged.
+const taskLimit = new RateLimit(Number(env("ILVEN_AI_TASKS_PER_HOUR", "60")));
+app.post("/internal/tasks/vision", { bodyLimit: 10 * 1024 * 1024 }, async (req, reply) => {
+  const t = visionTaskBody.parse(req.body);
+  let sub: string;
+  try { sub = (await idp.verify(t.userToken)).sub; } catch { throw unauthorized("The user's login is invalid or expired"); }
+  const res = await fetch(`${NEVLI}/internal/ai/app-task`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-ilven-internal-token": internalToken },
+    body: JSON.stringify({ id: t.app, secret: t.secret, sub }),
+  });
+  if (res.status === 401) throw unauthorized("Unknown app or wrong app secret");
+  if (!res.ok) throw new HttpError(502, "nevli_unavailable", "Nevli is unavailable");
+  const s = (await res.json()) as { status: string; provider?: ProviderConfig };
+  if (s.status !== "ok" || !s.provider) {
+    const message = s.status === "app_not_allowed" ? "The AI service is not enabled for this app (Nevli-Web › Apps)."
+      : s.status === "ai_disabled" ? "No AI provider is configured." : "Not registered with Ilven.";
+    return reply.status(s.status === "not_registered" ? 403 : 409).send({ error: s.status, message });
+  }
+  if (!taskLimit.take(`${t.app}|${sub}`)) return reply.status(429).send({ error: "rate_limited", message: "Too many AI requests; try again later." });
+  const started = Date.now();
+  try {
+    const output = await runVisionTask(languageModel(s.provider), t);
+    req.log.info({ app: t.app, provider: s.provider.id, ms: Date.now() - started }, "vision task");
+    return { output };
+  } catch (e) {
+    req.log.warn({ app: t.app, provider: s.provider.id, error: e instanceof Error ? e.name : "error" }, "vision task failed");
+    if (e instanceof RangeError) throw new HttpError(400, "bad_request", "The image is empty or too large");
+    if (APICallError.isInstance(e)) throw new HttpError(502, "provider_error", `The AI provider rejected the request${e.statusCode ? ` (HTTP ${e.statusCode})` : ""}.`);
+    throw new HttpError(502, "no_answer", "The AI didn't return a usable answer.");
   }
 });
 

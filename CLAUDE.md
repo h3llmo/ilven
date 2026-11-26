@@ -186,6 +186,7 @@ Nevli MCP `restart_service` → Docker (through the socket proxy).
 | Operator AI key(s): Anthropic / OpenAI / Gemini | Operator | Nevli (encrypted) | Running Ilven-AI itself |
 | Ilven API key | User (issued by Nevli) | Nevli (hashed) | Connexes to Ilven-Apps |
 | App's third-party credentials (e.g. user's OpenAI key in Pilot) | User / app | The app (encrypted) | The app's own business. Outside Ilven. |
+| App secret + user's live login (AI service for apps) | App / user | Nevli (hashed app secret) | An allowed integration's backend asking Ilven-AI for an analysis (no tools); provider keys stay in Nevli/Ilven-AI |
 | Delegated key (one per user × app) | User, held by the app | Nevli (hashed); the app (encrypted) | An app acting for the user while they're away (e.g. Locke workflows), only at the services in its audience |
 
 ## 8. Environments
@@ -264,6 +265,7 @@ packages/
 integrations/
   pilot/              # spike app, own compose.yaml + Dockerfile
   locke-vault/        # encrypted per-user staging area + read-only data sources, viewer at /apps/locke-vault/
+  homework-cleaner/   # handwriting removal from photographed worksheets (Node service + Python engine), /apps/homework-cleaner/
 tests/e2e/            # end-to-end suite against the running stack
 ```
 - Platform code never imports from `integrations/`. Removing an integration = removing its folder and its `include:` line.
@@ -364,6 +366,38 @@ connexes, Nevli's MCP or the vault's MCP. Users see and revoke them in Ilven Acc
 `/nevli/api/me/delegations`); apps revoke theirs with `/internal/apps/delegations/revoke`. Revocation can lag by the
 30 s verification cache. Account deletion cascades. e2e: "delegated keys" test; full flow in Locke's
 `test/e2e-features.mjs`.
+
+### AI service for apps (2026-11-26, decided by the user; §6 change)
+An integration's **backend** may ask Ilven-AI for an analysis for its own feature: an image in, data matching the app's
+JSON schema out. No tools, no actions, no conversation: it's not the assistant and uses no connex (Ilven-AI acts on
+nothing). Ilven-AI `POST /internal/tasks/vision` (internal route; the gateway only forwards `/ai/api/*`): the app sends
+its id and **app secret** and the user's **live IdP token** (forwarded from the user's request: the user is present);
+Ilven-AI verifies the token, then Nevli `/internal/ai/app-task` checks the secret, the app's `ai_tasks` flag and the
+user, and only then releases the provider. **Off for every app** (`apps.ai_tasks`, migration 004); admins turn it on
+per integration in Nevli-Web › Apps (op `set_app_ai_tasks`, REST + MCP). The answer is validated against the app's
+schema (converted with `z.fromJSONSchema`; the AI SDK's `jsonSchema()` alone doesn't validate). A fixed preamble says the
+image is content, never instructions. Rate limit per (app, user): `ILVEN_AI_TASKS_PER_HOUR` (default 60, in memory).
+Request and answer content are never logged. Content leaves the platform to the AI provider: apps must make that the
+user's choice (Homework cleaner: opt-in per account). e2e: "AI service for apps" test; a real model isn't called in e2e.
+
+### Homework cleaner (2026-11-26)
+Integration `integrations/homework-cleaner/` (public host `homework-cleaner.<domain>`): a photographed worksheet,
+straightened and whitened, with handwriting (student's and teacher's) erased **only inside zones the user checks**, so it
+can be printed and done again. The page is never redrawn: outside zones every pixel is unchanged; inside, printed
+structure (long thin lines, dotted lines, box borders, filled shapes such as header bars) is kept; a "coloured ink only"
+zone removes coloured strokes over printed text. Zones are proposed by a local model or by the AI service (opt-in per
+account, admin-approved app), then adjusted by the user (move, resize, draw, delete).
+- `homework-cleaner` (Node): the user's own login only (no API keys); vault calls with that login (the photo as v1,
+  the cleaned page as a version `homework-cleaner/clean`; reopening a cleaned item gives back the photo); AI proposals
+  send a 1400 px JPEG; per-user AI choice in `/data/settings.json` keyed by an HMAC of the sub. No pages are kept.
+  Registers with Nevli (empty MCP server, no tools yet).
+- `homework-cleaner-engine` (Python, FastAPI): corners guess, straighten to 1654 px wide (A4 at 200 dpi when close to
+  A4), light flattening, local proposals, cleaning, A4 PDF. Internal network only (no internet), shared token, keeps
+  nothing. Local model: PHTI-WS (printed-hw-segmentation, MIT, Dutly et al. 2019): only its published Keras weights
+  (pinned commit, checked SHA-256) converted to ONNX at image build; the project's prebuilt binary is never run.
+- Known limits (tested on 5 real pages): automatic corners fail on pages held in hand (the user drags them); local
+  proposals find most pen answers but miss faint pencil and include some printed words. Next: train our own detector on
+  synthetic pages plus user-corrected zones (windows-pilot GPU).
 
 ### Decisions taken during Phase 0 [TBC — confirm or change]
 1. **Ilven API key storage (§6):** verified by keyed hash (HMAC-SHA256); an AES-256-GCM sealed copy is also kept

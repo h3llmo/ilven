@@ -88,7 +88,7 @@ export async function listRemoteTools(mcpUrl: string): Promise<AppTool[]> {
 export async function listApps(ctx: Ctx) {
   const { rows } = await ctx.db.query(
     `SELECT id, name, kind, mcp_url AS "mcpUrl", base_url AS "baseUrl", tools, tools_refreshed_at AS "toolsRefreshedAt",
-            tools_error AS "toolsError", registered_at AS "registeredAt" FROM apps ORDER BY kind DESC, id`,
+            tools_error AS "toolsError", registered_at AS "registeredAt", ai_tasks AS "aiTasks" FROM apps ORDER BY kind DESC, id`,
   );
   return rows;
 }
@@ -98,4 +98,17 @@ export async function verifyAppSecret(ctx: Ctx, appId: string, secret: string): 
   const { rows } = await ctx.db.query<{ secret_hash: string | null }>("SELECT secret_hash FROM apps WHERE id = $1 AND kind = 'integration'", [appId]);
   const stored = rows[0]?.secret_hash;
   return !!stored && safeEqual(stored, hmacHex(ctx.masterKey, "ilven/app-secret", secret));
+}
+
+/** Lets an integration use the AI service for apps (or stops it). Platform apps never use it. */
+export async function setAppAiTasks(ctx: Ctx, appId: string, enabled: boolean) {
+  const { rowCount } = await ctx.db.query("UPDATE apps SET ai_tasks = $2 WHERE id = $1 AND kind = 'integration'", [appId, enabled]);
+  if (!rowCount) throw notFound("Integration not found");
+  return { appId, aiTasks: enabled };
+}
+
+/** True when the integration may use the AI service for apps. */
+export async function appAiTasks(ctx: Ctx, appId: string): Promise<boolean> {
+  const { rows } = await ctx.db.query<{ ai_tasks: boolean }>("SELECT ai_tasks FROM apps WHERE id = $1 AND kind = 'integration'", [appId]);
+  return !!rows[0]?.ai_tasks;
 }

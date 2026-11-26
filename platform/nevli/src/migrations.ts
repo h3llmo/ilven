@@ -126,4 +126,12 @@ CREATE TABLE delegated_keys (
 CREATE UNIQUE INDEX delegated_keys_one_active ON delegated_keys(user_id, app_id) WHERE revoked_at IS NULL;
 `,
   },
+  {
+    id: "004_app_ai_tasks",
+    sql: `
+-- AI service for apps: an app's backend may ask Ilven-AI to analyse content for its own features (image in, JSON
+-- out, no tools), with the operator's provider keys. Off for every app until an admin turns it on.
+ALTER TABLE apps ADD COLUMN ai_tasks boolean NOT NULL DEFAULT false;
+`,
+  },
 ];

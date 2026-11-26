@@ -1,0 +1,96 @@
+# Homework cleaner: a photographed worksheet, straightened, with the handwriting erased in the zones the user checks,
+# so it can be printed and done again. An integration: it reaches the platform through its public/internal APIs only.
+services:
+  homework-cleaner-secrets-init:
+    image: alpine:3.20
+    restart: "no"
+    network_mode: none
+    volumes: [homework-cleaner-secrets:/secrets]
+    command:
+      - sh
+      - -euc
+      - |
+        umask 022
+        gen() { d=/secrets/$$1; mkdir -p "$$d"; if [ ! -s "$$d/$$2" ]; then head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$$d/$$2"; fi; chmod 0444 "$$d/$$2"; }
+        gen app ilven_app_secret
+        gen engine token
+
+  homework-cleaner-volume-init:
+    image: alpine:3.20
+    restart: "no"
+    network_mode: none
+    volumes: [homework-cleaner-data:/data]
+    command: ["sh", "-c", "chown 1000:1000 /data && chmod 0700 /data"]
+
+  homework-cleaner:
+    build: { context: ../.., dockerfile: integrations/homework-cleaner/Dockerfile }
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    user: "1000:1000"
+    environment:
+      ILVEN_AUTH_MODE: ${ILVEN_AUTH_MODE:-oidc}
+      OIDC_ISSUER: ${ILVEN_OIDC_ISSUER:-${ILVEN_AUTH_URL:-http://localhost:8080/auth}/realms/ilven}
+      OIDC_JWKS_URL: ${ILVEN_OIDC_JWKS_URL:-http://keycloak:8080/auth/realms/ilven/protocol/openid-connect/certs}
+      OIDC_AUDIENCE: ilven
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      APP_SECRET_FILE: /run/hwc-secrets/app/ilven_app_secret
+      ENGINE_TOKEN_FILE: /run/hwc-secrets/engine/token
+      ENGINE_URL: http://homework-cleaner-engine:8000
+      VAULT_URL: http://app-locke-vault:8080/apps/locke-vault/api
+      ILVEN_AI_URL: http://ilven-ai:3000
+      NEVLI_INTERNAL_URL: http://nevli:3001
+      APP_MCP_URL: http://app-homework-cleaner:8081/mcp
+      DATA_DIR: /data
+    volumes:
+      - homework-cleaner-data:/data
+      - { type: volume, source: homework-cleaner-secrets, target: /run/hwc-secrets/app, read_only: true, volume: { subpath: app } }
+      - { type: volume, source: homework-cleaner-secrets, target: /run/hwc-secrets/engine, read_only: true, volume: { subpath: engine } }
+    networks:
+      default: { aliases: [app-homework-cleaner] }
+      homework-cleaner-engine: {}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      homework-cleaner-secrets-init: { condition: service_completed_successfully }
+      homework-cleaner-volume-init: { condition: service_completed_successfully }
+
+  # Image work: corners, straightening, handwriting proposals (local model), cleaning, PDF. Keeps nothing.
+  # Reachable only from the app (internal network, shared token); it has no internet access.
+  homework-cleaner-engine:
+    build: { context: engine }
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    user: "1000:1000"
+    environment:
+      ENGINE_TOKEN_FILE: /run/engine-secrets/token
+      ENGINE_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+    volumes:
+      - { type: volume, source: homework-cleaner-secrets, target: /run/engine-secrets, read_only: true, volume: { subpath: engine } }
+    networks: [homework-cleaner-engine]
+    deploy: { resources: { limits: { cpus: "2", memory: 2g } } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    depends_on: { homework-cleaner-secrets-init: { condition: service_completed_successfully } }
+
+networks:
+  homework-cleaner-engine: { internal: true }
+
+volumes:
+  homework-cleaner-secrets: {}
+  homework-cleaner-data: {}

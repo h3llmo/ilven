@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { forbidden } from "@ilven/common";
 import { CONVERSATION_SCOPES, GENDERS, type Actor, type Ctx } from "./context.ts";
-import { listApps, refreshTools } from "./services/apps.ts";
+import { listApps, refreshTools, setAppAiTasks } from "./services/apps.ts";
 import { listConnexes, syncConnexes } from "./services/connexes.ts";
 import { listServices, restartService } from "./services/docker.ts";
 import { issueApiKey, revokeApiKey } from "./services/keys.ts";
@@ -61,6 +61,12 @@ export const ops: Op[] = [
   // Apps and presets
   op({ name: "list_apps", title: "List apps", description: "List registered Ilven-Apps and the tools discovered on their MCP servers.", method: "GET", path: "/apps", input: {}, readOnly: true, run: (ctx) => listApps(ctx) }),
   op({ name: "refresh_app_tools", title: "Refresh app tools", description: "Re-list an app's tools from its MCP server.", method: "POST", path: "/apps/:appId/refresh", input: { appId }, run: (ctx, i) => refreshTools(ctx, i.appId) }),
+  op({
+    name: "set_app_ai_tasks", title: "Allow AI service for an app",
+    description: "Let an integration's backend ask Ilven-AI to analyse content for its own features (e.g. an image in, structured data out; no tools, no actions), with the operator's AI provider keys, or stop it. Off by default. Content then goes to the AI provider.",
+    method: "PUT", path: "/apps/:appId/ai-tasks", input: { appId, enabled: z.boolean() },
+    run: (ctx, i) => setAppAiTasks(ctx, i.appId, i.enabled),
+  }),
   op({ name: "list_presets", title: "List presets", description: "List the presets of an app (allowed tools + rules for Ilven-AI).", method: "GET", path: "/apps/:appId/presets", input: { appId }, readOnly: true, run: (ctx, i) => listPresets(ctx, i.appId) }),
   op({ name: "get_preset", title: "Get preset", description: "Get one preset.", method: "GET", path: "/presets/:presetId", input: { presetId: uuid }, readOnly: true, run: (ctx, i) => getPreset(ctx, i.presetId) }),
   op({

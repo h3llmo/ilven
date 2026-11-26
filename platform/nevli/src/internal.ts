@@ -5,7 +5,7 @@ import { mountMcp, McpServer, toolResult } from "@ilven/common/mcp";
 import type { Actor, Ctx } from "./context.ts";
 import { mcpOps, requireAdmin } from "./ops.ts";
 import { parseInput } from "./api.ts";
-import { registerApp, verifyAppSecret, type AppTool } from "./services/apps.ts";
+import { appAiTasks, registerApp, verifyAppSecret, type AppTool } from "./services/apps.ts";
 import { garageConfig, provisionAppStorage, StorageUnavailable } from "./services/storage.ts";
 import { unsealApiKey, verifyApiKey } from "./services/keys.ts";
 import { activeProvider, aiEnabled } from "./services/providers.ts";
@@ -139,6 +139,19 @@ export function registerInternalApi(app: FastifyInstance, ctx: Ctx, internalToke
       apiKey,
       provider,
     };
+  });
+
+  // AI service for apps (§6): Ilven-AI forwards the app's id and secret and the user's sub (from the user's live login,
+  // verified by Ilven-AI). The provider key is released only to Ilven-AI, only for an integration an admin allowed.
+  app.post("/internal/ai/app-task", async (req) => {
+    requireInternal(req.headers["x-ilven-internal-token"]);
+    const b = z.object({ ...appAuth, sub: z.string().min(1).max(200) }).parse(req.body);
+    if (!(await verifyAppSecret(ctx, b.id, b.secret))) throw unauthorized("Unknown app or wrong app secret");
+    if (!(await appAiTasks(ctx, b.id))) return { status: "app_not_allowed" };
+    if (!(await userBySub(ctx, b.sub))) return { status: "not_registered" };
+    const provider = await activeProvider(ctx);
+    if (!provider) return { status: "ai_disabled" };
+    return { status: "ok", provider };
   });
 
   // Nevli's own MCP server. Listing is open on the internal network (discovery); every call needs an admin's API key.

@@ -4,7 +4,7 @@ import { api, initAuth, type IlvenAuth } from "@ilven/web-auth";
 import "./style.css";
 
 type Tool = { name: string; title?: string; description?: string; annotations?: { destructiveHint?: boolean; readOnlyHint?: boolean } };
-type App = { id: string; name: string; kind: string; tools: Tool[]; toolsError: string | null; toolsRefreshedAt: string | null };
+type App = { id: string; name: string; kind: string; tools: Tool[]; toolsError: string | null; toolsRefreshedAt: string | null; aiTasks: boolean };
 type Scope = "actions" | "app" | "open";
 type Preset = { id: string; name: string; isDefault: boolean; tools: string[]; rules: string; conversation: Scope; topics: string };
 type Criterion = { id: string; presetId: string; presetName: string; priority: number; minAge: number | null; maxAge: number | null; gender: string | null };
@@ -120,6 +120,12 @@ function Apps() {
         <button className="secondary" onClick={async () => { try { await call("POST", `/apps/${app.id}/refresh`); } catch (e) { alert((e as Error).message); } void apps.reload(); }}>Refresh tools</button>
         <span className="muted">{app.tools.length} tools{app.toolsError ? ` · last refresh failed: ${app.toolsError}` : ""}</span>
       </div>
+      {app.kind === "integration" && (
+        <label className="row card" title="The app's backend may ask Ilven-AI to analyse content for its own features (no tools, no actions). That content goes to the AI provider.">
+          <input type="checkbox" checked={app.aiTasks} onChange={async (e) => { try { await call("PUT", `/apps/${app.id}/ai-tasks`, { enabled: e.target.checked }); } catch (x) { alert((x as Error).message); } void apps.reload(); }} />
+          <span>AI service for this app <span className="muted">(off by default; content is sent to the AI provider)</span></span>
+        </label>
+      )}
       {presets.data?.map((p) => <PresetEditor key={p.id + p.tools.join() + p.rules} app={app} preset={p} onChange={presets.reload} />)}
       <div className="row card">
         <input placeholder="New preset name" value={newName} onChange={(e) => setNewName(e.target.value)} />

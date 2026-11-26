@@ -462,3 +462,92 @@ test("vault: experimental iCloud source is off by default, per user, admin-appro
   assert.equal((await call(alice, "POST", `${X}/request-access`)).status, 403, "a revoked user can't re-request");
   await call(admin, "POST", `${V}/admin/experimental/${req.id}`, { status: "removed" });
 });
+
+/** A small PNG (RGB): white paper, a printed line, a dark "handwritten" block above it. */
+async function worksheetPng(w = 600, h = 848) {
+  const { deflateSync } = await import("node:zlib");
+  const raw = Buffer.alloc((w * 3 + 1) * h, 255);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const line = y >= 300 && y < 303 && x > 40 && x < w - 40;
+      const ink = y > 270 && y < 295 && x > 80 && x < 300 && (x + y) % 7 < 3;
+      if (line || ink) raw.fill(30, y * (w * 3 + 1) + 1 + x * 3, y * (w * 3 + 1) + 1 + x * 3 + 3);
+    }
+  }
+  const crc = (b) => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1)); } return ~c >>> 0; };
+  const chunk = (t, d) => { const len = Buffer.alloc(4); len.writeUInt32BE(d.length); const td = Buffer.concat([Buffer.from(t), d]); const c = Buffer.alloc(4); c.writeUInt32BE(crc(td)); return Buffer.concat([len, td, c]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+
+test("AI service for apps: off by default per app, internal only, app secret and the user's login required", async () => {
+  await until("homework cleaner registered", async () => (await call(null, "GET", "/nevli/api/apps")).data.some?.((a) => a.id === "homework-cleaner"));
+  const app = (await call(admin, "GET", "/nevli/api/admin/apps")).data.find((a) => a.id === "homework-cleaner");
+  assert.equal(app.aiTasks, false, "off until an admin turns it on");
+  assert.equal((await call(alice, "PUT", "/nevli/api/admin/apps/homework-cleaner/ai-tasks", { enabled: true })).status, 403, "admins only");
+  assert.equal((await call(admin, "PUT", "/nevli/api/admin/apps/nevli/ai-tasks", { enabled: true })).status, 404, "integrations only");
+  // Only on the compose network: the gateway doesn't route it.
+  const viaGateway = await fetch(`${BASE}/internal/tasks/vision`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.notEqual(viaGateway.headers.get("content-type")?.includes("application/json") && viaGateway.status === 400, true);
+  const task = (b) => fetch("http://ilven-ai:3000/internal/tasks/vision", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ app: "homework-cleaner", secret: "x".repeat(40), userToken: alice, instructions: "Find handwriting.", image: { mediaType: "image/png", data: Buffer.from("x").toString("base64") }, schema: { type: "object", properties: {} }, ...b }),
+  });
+  assert.equal((await task({})).status, 401, "wrong app secret");
+  assert.equal((await task({ userToken: "not-a-token" })).status, 401, "no live login");
+  assert.equal((await task({ schema: { type: "string" } })).status, 400, "object schemas only");
+});
+
+test("homework cleaner: straighten, propose, clean, PDF and vault without AI; AI only after opt-in and admin approval", async () => {
+  const H = "/apps/homework-cleaner/api";
+  const me = await call(alice, "GET", "/nevli/api/me");
+  if (!me.data.registered) await call(alice, "POST", "/nevli/api/me/register", { birthYear: null, gender: null, planId: "free" });
+  assert.equal((await fetch(`${BASE}/apps/homework-cleaner/`)).status, 200);
+  assert.equal((await call(null, "GET", `${H}/me`)).status, 401);
+  await call(alice, "PUT", `${H}/settings`, { aiOptIn: false });
+  assert.equal((await call(alice, "GET", `${H}/me`)).data.aiOptIn, false);
+  const png = await worksheetPng();
+  const send = (path, body = png, type = "image/png") => fetch(BASE + H + path, { method: "POST", headers: { authorization: `Bearer ${alice}`, "content-type": type }, body });
+
+  const corners = await (await send("/corners")).json();
+  assert.equal(corners.corners.length, 4);
+  const scan = await send("/scan");
+  assert.equal(scan.status, 200);
+  assert.equal(scan.headers.get("content-type"), "image/png");
+  const page = Buffer.from(await scan.arrayBuffer());
+  const proposed = await (await send("/propose", page)).json();
+  assert.ok(Array.isArray(proposed.zones));
+  const zones = JSON.stringify([{ x: 0.1, y: 0.28, w: 0.45, h: 0.07, mode: "clear" }]);
+  const cleaned = await send(`/clean?zones=${encodeURIComponent(zones)}`, page);
+  assert.equal(cleaned.status, 200);
+  const result = Buffer.from(await cleaned.arrayBuffer());
+  assert.equal((await send(`/clean?zones=${encodeURIComponent("[{\"x\":3}]")}`, page)).status, 400);
+  assert.ok(Buffer.from(await (await send("/pdf", result)).arrayBuffer()).subarray(0, 4).equals(Buffer.from("%PDF")));
+  assert.equal((await send("/scan", Buffer.from("not an image"))).status, 400);
+
+  // The engine is private to the app.
+  await assert.rejects(fetch("http://homework-cleaner-engine:8000/healthz", { signal: AbortSignal.timeout(5000) }));
+
+  // Vault: the photo as v1, the cleaned page as v2; opening it again gives back the photo.
+  const item = await (await send(`/vault/items?title=${encodeURIComponent("E2E homework")}`)).json();
+  assert.ok(item.id);
+  assert.equal((await send(`/vault/items/${item.id}/clean?zones=1`, result)).status, 201);
+  const v = (await call(alice, "GET", `/apps/locke-vault/api/items/${item.id}`)).data;
+  assert.deepEqual(v.versions.map((x) => [x.app, x.operation]), [["homework-cleaner", "upload"], ["homework-cleaner", "clean"]]);
+  const again = await fetch(`${BASE}${H}/vault/items/${item.id}/photo`, { headers: { authorization: `Bearer ${alice}` } });
+  assert.equal(again.headers.get("x-item-cleaned"), "true");
+  assert.ok(Buffer.from(await again.arrayBuffer()).equals(png), "the photo as taken");
+  assert.equal((await fetch(`${BASE}${H}/vault/items/${item.id}/photo`, { headers: { authorization: `Bearer ${admin}` } })).status, 404, "per user");
+  assert.ok((await call(alice, "GET", `${H}/vault/items`)).data.items.some((i) => i.id === item.id && i.cleaned));
+  await call(alice, "DELETE", `/apps/locke-vault/api/items/${item.id}`);
+
+  // AI: refused before the user opts in; then refused until an admin allows the app (no page reaches a provider).
+  assert.equal((await send("/propose-ai", page)).status, 403);
+  await call(alice, "PUT", `${H}/settings`, { aiOptIn: true });
+  const blocked = await send("/propose-ai", page);
+  assert.equal(blocked.status, 409);
+  assert.equal((await blocked.json()).error, "app_not_allowed");
+  await call(alice, "PUT", `${H}/settings`, { aiOptIn: false });
+  assert.equal((await call(alice, "GET", `${H}/me`)).data.aiOptIn, false);
+});

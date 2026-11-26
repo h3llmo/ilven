@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Homework cleaner</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <header class="top">
+    <h1>Homework cleaner</h1>
+    <span class="spacer"></span><span id="who" class="who"></span><button id="logout" class="link">Sign out</button>
+  </header>
+  <ol class="steps" aria-label="Steps">
+    <li id="s1" aria-current="step">Photo</li><li id="s2">Page</li><li id="s3">Zones</li><li id="s4">Result</li>
+  </ol>
+  <main>
+    <p id="status" class="status" role="status" hidden></p>
+
+    <section id="start">
+      <div class="card">
+        <h2>A worksheet to do again</h2>
+        <p class="muted">Take a photo of a filled-in worksheet. The page is straightened, then the handwriting is erased in the
+          zones you check, so it can be printed and done again. Printed text, lines and boxes are kept.</p>
+        <div class="row">
+          <label class="button">Take a photo<input id="camera" type="file" accept="image/*" capture="environment" hidden /></label>
+          <label class="button secondary">Choose a file<input id="file" type="file" accept="image/*" hidden /></label>
+          <button id="fromVault" class="secondary">From the vault</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>AI zone proposals</h2>
+        <label class="check"><input id="aiOptIn" type="checkbox" /> Let the AI find the handwriting on my pages</label>
+        <p class="muted">Off by default. When on, "Ask AI" sends a reduced copy of the page (it may show your child's handwriting
+          and name) to the AI provider configured on this Ilven platform. Without it, a model running on this server proposes
+          zones and you adjust them.</p>
+      </div>
+    </section>
+
+    <section id="cornersStep" hidden>
+      <p class="muted">Drag the four corners onto the corners of the page.</p>
+      <div class="stage" id="cornerStage">
+        <img id="photo" alt="Photo of the worksheet" />
+        <svg class="quad" viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true"><polygon id="quad" /></svg>
+      </div>
+      <div class="bar">
+        <button id="cornersBack" class="secondary">Back</button>
+        <button id="wholePhoto" class="secondary">Whole photo</button>
+        <span class="spacer"></span>
+        <button id="straighten">Straighten</button>
+      </div>
+    </section>
+
+    <section id="zonesStep" hidden>
+      <div class="tools">
+        <button id="detect" class="secondary">Detect handwriting</button>
+        <button id="askAi" class="secondary" hidden>Ask AI</button>
+        <button id="draw" class="secondary" aria-pressed="false">Draw a zone</button>
+        <button id="clearZones" class="secondary danger">Remove all zones</button>
+        <span id="zoneCount" class="muted"></span>
+      </div>
+      <div id="zoneTools" class="tools" hidden>
+        <span class="muted">Selected zone:</span>
+        <button id="modeClear" class="secondary" aria-pressed="true">Erase all ink</button>
+        <button id="modeColor" class="secondary" aria-pressed="false">Coloured ink only</button>
+        <button id="deleteZone" class="secondary danger">Delete</button>
+      </div>
+      <p class="muted legend"><span class="key clear"></span> erase all handwriting (printed lines kept) <span class="key color"></span> erase coloured ink only (printed text under it kept) <span class="key review"></span> check: may cover printed text</p>
+      <div class="stage" id="zoneStage">
+        <img id="page" alt="The straightened page" />
+        <div id="zoneLayer" class="zones"></div>
+      </div>
+      <div class="bar">
+        <button id="zonesBack" class="secondary">Back</button>
+        <span class="spacer"></span>
+        <button id="cleanBtn">Clean the page</button>
+      </div>
+    </section>
+
+    <section id="resultStep" hidden>
+      <div class="stage"><img id="result" alt="The cleaned page" /></div>
+      <div class="bar">
+        <button id="resultBack" class="secondary">Adjust zones</button>
+        <button id="compare" class="secondary">Hold to compare</button>
+        <span class="spacer"></span>
+        <button id="pdf" class="secondary">Download PDF</button>
+        <button id="save">Save to the vault</button>
+      </div>
+      <div class="row"><input id="title" aria-label="Title in the vault" maxlength="200" /></div>
+    </section>
+  </main>
+
+  <dialog id="vaultDialog">
+    <form method="dialog" class="dhead"><h2>From the vault</h2><span class="spacer"></span><button class="link" aria-label="Close">✕</button></form>
+    <div id="vaultItems" class="grid"></div>
+    <button id="vaultMore" class="secondary" hidden>Load more</button>
+  </dialog>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
