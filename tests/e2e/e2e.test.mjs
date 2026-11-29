@@ -481,10 +481,22 @@ async function worksheetPng(w = 600, h = 848) {
   return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-test("AI service for apps: off by default per app, internal only, app secret and the user's login required", async () => {
+/**
+ * Run with the homework cleaner's AI service off (so no test page reaches a provider), then put back the deployment's
+ * own setting: the suite runs against a live stack where an admin may have turned it on.
+ */
+async function withoutAppAi(fn) {
   await until("homework cleaner registered", async () => (await call(null, "GET", "/nevli/api/apps")).data.some?.((a) => a.id === "homework-cleaner"));
+  const was = (await call(admin, "GET", "/nevli/api/admin/apps")).data.find((a) => a.id === "homework-cleaner").aiTasks;
+  if (was) assert.equal((await call(admin, "PUT", "/nevli/api/admin/apps/homework-cleaner/ai-tasks", { enabled: false })).status, 200);
+  try { await fn(); } finally {
+    if (was) await call(admin, "PUT", "/nevli/api/admin/apps/homework-cleaner/ai-tasks", { enabled: true });
+  }
+}
+
+test("AI service for apps: off per app until an admin turns it on, internal only, app secret and the user's login required", () => withoutAppAi(async () => {
   const app = (await call(admin, "GET", "/nevli/api/admin/apps")).data.find((a) => a.id === "homework-cleaner");
-  assert.equal(app.aiTasks, false, "off until an admin turns it on");
+  assert.equal(app.aiTasks, false, "off");
   assert.equal((await call(alice, "PUT", "/nevli/api/admin/apps/homework-cleaner/ai-tasks", { enabled: true })).status, 403, "admins only");
   assert.equal((await call(admin, "PUT", "/nevli/api/admin/apps/nevli/ai-tasks", { enabled: true })).status, 404, "integrations only");
   // Only on the compose network: the gateway doesn't route it.
@@ -497,57 +509,91 @@ test("AI service for apps: off by default per app, internal only, app secret and
   assert.equal((await task({})).status, 401, "wrong app secret");
   assert.equal((await task({ userToken: "not-a-token" })).status, 401, "no live login");
   assert.equal((await task({ schema: { type: "string" } })).status, 400, "object schemas only");
-});
+}));
 
-test("homework cleaner: straighten, propose, clean, PDF and vault without AI; AI only after opt-in and admin approval", async () => {
+test("homework cleaner: a project of photos processed in the background, cleaned, PDF, finished into the vault; AI only after opt-in and admin approval", () => withoutAppAi(async () => {
   const H = "/apps/homework-cleaner/api";
   const me = await call(alice, "GET", "/nevli/api/me");
   if (!me.data.registered) await call(alice, "POST", "/nevli/api/me/register", { birthYear: null, gender: null, planId: "free" });
   assert.equal((await fetch(`${BASE}/apps/homework-cleaner/`)).status, 200);
   assert.equal((await call(null, "GET", `${H}/me`)).status, 401);
+  assert.equal((await call(null, "GET", `${H}/projects`)).status, 401);
   await call(alice, "PUT", `${H}/settings`, { aiOptIn: false });
   assert.equal((await call(alice, "GET", `${H}/me`)).data.aiOptIn, false);
   const png = await worksheetPng();
-  const send = (path, body = png, type = "image/png") => fetch(BASE + H + path, { method: "POST", headers: { authorization: `Bearer ${alice}`, "content-type": type }, body });
+  const send = (path, body = png, type = "image/png", tok = alice) => fetch(BASE + H + path, { method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": type }, body });
+  const get = (path, tok = alice) => fetch(BASE + H + path, { headers: { authorization: `Bearer ${tok}` } });
 
-  const corners = await (await send("/corners")).json();
-  assert.equal(corners.corners.length, 4);
-  const scan = await send("/scan");
-  assert.equal(scan.status, 200);
-  assert.equal(scan.headers.get("content-type"), "image/png");
-  const page = Buffer.from(await scan.arrayBuffer());
-  const proposed = await (await send("/propose", page)).json();
-  assert.ok(Array.isArray(proposed.zones));
-  const zones = JSON.stringify([{ x: 0.1, y: 0.28, w: 0.45, h: 0.07, mode: "clear" }]);
-  const cleaned = await send(`/clean?zones=${encodeURIComponent(zones)}`, page);
-  assert.equal(cleaned.status, 200);
-  const result = Buffer.from(await cleaned.arrayBuffer());
-  assert.equal((await send(`/clean?zones=${encodeURIComponent("[{\"x\":3}]")}`, page)).status, 400);
-  assert.ok(Buffer.from(await (await send("/pdf", result)).arrayBuffer()).subarray(0, 4).equals(Buffer.from("%PDF")));
-  assert.equal((await send("/scan", Buffer.from("not an image"))).status, 400);
+  // A project starts with a photo; each photo is processed at once (corners, straightened, zones proposed).
+  const p = (await call(alice, "POST", `${H}/projects`, {})).data;
+  assert.match(p.title, /^Homework /);
+  const a = await (await send(`/projects/${p.id}/pages`)).json();
+  const b = await (await send(`/projects/${p.id}/pages`)).json();
+  assert.equal((await send(`/projects/${p.id}/pages`, Buffer.from("not an image"))).status, 400);
+  const ready = await until("pages processed", async () => {
+    const d = (await call(alice, "GET", `${H}/projects/${p.id}`)).data;
+    return d.pages.length === 2 && d.pages.every((x) => x.status === "review") && d;
+  }, 120_000);
+  assert.equal(ready.pages[0].zonesSource, "local");
+  assert.ok(Array.isArray(ready.pages[0].zones));
+  assert.equal((await get(`/projects/${p.id}/pages/${a.id}/scan`)).headers.get("content-type"), "image/png");
+  assert.equal((await get(`/projects/${p.id}/pages/${a.id}/photo`)).headers.get("content-type"), "image/jpeg");
+  assert.equal((await get(`/projects/${p.id}/pages/${a.id}/thumb`)).headers.get("content-type"), "image/webp");
+
+  // Projects are per user.
+  assert.equal((await call(admin, "GET", `${H}/projects/${p.id}`)).status, 404);
+  assert.equal((await get(`/projects/${p.id}/pages/${a.id}/photo`, admin)).status, 404);
+  assert.ok(!(await call(admin, "GET", `${H}/projects`)).data.projects.some((x) => x.id === p.id));
+
+  // Zones saved as edited (another device sees them); cleaning stores the result.
+  const zones = [{ x: 0.1, y: 0.28, w: 0.45, h: 0.07, mode: "clear", source: "user" }];
+  assert.equal((await call(alice, "PUT", `${H}/projects/${p.id}/pages/${a.id}/zones`, { zones: [{ x: 3 }] })).status, 400);
+  assert.equal((await call(alice, "PUT", `${H}/projects/${p.id}/pages/${a.id}/zones`, { zones })).status, 200);
+  assert.deepEqual((await call(alice, "GET", `${H}/projects/${p.id}`)).data.pages[0].zones, zones);
+  assert.equal((await call(alice, "POST", `${H}/projects/${p.id}/finish`, {})).status, 409, "pages not cleaned yet");
+  assert.equal((await call(alice, "POST", `${H}/projects/${p.id}/pages/${a.id}/clean`, {})).data.status, "cleaned");
+  assert.equal((await get(`/projects/${p.id}/pages/${a.id}/result`)).status, 200);
+  // Straighten again with the user's corners: processed again, the old result dropped.
+  assert.equal((await call(alice, "PUT", `${H}/projects/${p.id}/pages/${b.id}/corners`, { corners: [[0, 0], [1, 0], [1, 1], [0, 1]] })).data.status, "queued");
+  await until("page straightened again", async () => (await call(alice, "GET", `${H}/projects/${p.id}`)).data.pages[1].status === "review", 120_000);
+  assert.equal((await call(alice, "POST", `${H}/projects/${p.id}/pages/${b.id}/clean`, { zones })).data.status, "cleaned");
+  // Reorder, PDF of every cleaned page.
+  assert.equal((await call(alice, "PUT", `${H}/projects/${p.id}/pages/${b.id}/position`, { index: 0 })).data.pages[0].id, b.id);
+  const pdf = await get(`/projects/${p.id}/pdf`);
+  assert.equal(pdf.headers.get("content-type"), "application/pdf");
+  assert.ok(Buffer.from(await pdf.arrayBuffer()).subarray(0, 4).equals(Buffer.from("%PDF")));
 
   // The engine is private to the app.
   await assert.rejects(fetch("http://homework-cleaner-engine:8000/healthz", { signal: AbortSignal.timeout(5000) }));
 
-  // Vault: the photo as v1, the cleaned page as v2; opening it again gives back the photo.
-  const item = await (await send(`/vault/items?title=${encodeURIComponent("E2E homework")}`)).json();
-  assert.ok(item.id);
-  assert.equal((await send(`/vault/items/${item.id}/clean?zones=1`, result)).status, 201);
-  const v = (await call(alice, "GET", `/apps/locke-vault/api/items/${item.id}`)).data;
-  assert.deepEqual(v.versions.map((x) => [x.app, x.operation]), [["homework-cleaner", "upload"], ["homework-cleaner", "clean"]]);
-  const again = await fetch(`${BASE}${H}/vault/items/${item.id}/photo`, { headers: { authorization: `Bearer ${alice}` } });
-  assert.equal(again.headers.get("x-item-cleaned"), "true");
-  assert.ok(Buffer.from(await again.arrayBuffer()).equals(png), "the photo as taken");
-  assert.equal((await fetch(`${BASE}${H}/vault/items/${item.id}/photo`, { headers: { authorization: `Bearer ${admin}` } })).status, 404, "per user");
-  assert.ok((await call(alice, "GET", `${H}/vault/items`)).data.items.some((i) => i.id === item.id && i.cleaned));
-  await call(alice, "DELETE", `/apps/locke-vault/api/items/${item.id}`);
-
   // AI: refused before the user opts in; then refused until an admin allows the app (no page reaches a provider).
-  assert.equal((await send("/propose-ai", page)).status, 403);
+  // A page added meanwhile still gets zones (local model) with a note.
+  assert.equal((await call(alice, "POST", `${H}/projects/${p.id}/pages/${a.id}/propose`, { ai: true })).status, 403);
   await call(alice, "PUT", `${H}/settings`, { aiOptIn: true });
-  const blocked = await send("/propose-ai", page);
+  const blocked = await call(alice, "POST", `${H}/projects/${p.id}/pages/${a.id}/propose`, { ai: true });
   assert.equal(blocked.status, 409);
-  assert.equal((await blocked.json()).error, "app_not_allowed");
+  assert.equal(blocked.data.error, "app_not_allowed");
+  const c = await (await send(`/projects/${p.id}/pages`)).json();
+  const third = await until("third page processed", async () => (await call(alice, "GET", `${H}/projects/${p.id}`)).data.pages.find((x) => x.id === c.id && x.status === "review"), 120_000);
+  assert.equal(third.zonesSource, "local");
+  assert.match(third.message, /AI couldn't help/);
   await call(alice, "PUT", `${H}/settings`, { aiOptIn: false });
-  assert.equal((await call(alice, "GET", `${H}/me`)).data.aiOptIn, false);
-});
+  assert.equal((await call(alice, "DELETE", `${H}/projects/${p.id}/pages/${c.id}`)).status, 204);
+
+  // Finish: each page into the vault (the photo as v1, the cleaned page as v2); the draft is gone.
+  const fin = (await call(alice, "POST", `${H}/projects/${p.id}/finish`, {})).data;
+  assert.equal(fin.saved, 2);
+  assert.equal((await call(alice, "GET", `${H}/projects/${p.id}`)).status, 404);
+  for (const id of fin.items) {
+    const v = (await call(alice, "GET", `/apps/locke-vault/api/items/${id}`)).data;
+    assert.deepEqual(v.versions.map((x) => [x.app, x.operation]), [["homework-cleaner", "upload"], ["homework-cleaner", "clean"]]);
+  }
+  // A vault photo can start a page again: its cleaned version will go to that same item.
+  const q = (await call(alice, "POST", `${H}/projects`, { title: "E2E again" })).data;
+  const fromVault = (await call(alice, "POST", `${H}/projects/${q.id}/pages/from-vault`, { item: fin.items[0] })).data;
+  assert.equal(fromVault.vaultItem, fin.items[0]);
+  assert.ok((await call(alice, "GET", `${H}/vault/items`)).data.items.some((i) => i.id === fin.items[0] && i.cleaned));
+  assert.equal((await call(admin, "POST", `${H}/projects/${q.id}/pages/from-vault`, { item: fin.items[0] })).status, 404);
+  assert.equal((await call(alice, "DELETE", `${H}/projects/${q.id}`)).status, 204);
+  for (const id of fin.items) await call(alice, "DELETE", `/apps/locke-vault/api/items/${id}`);
+}));

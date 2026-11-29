@@ -284,12 +284,13 @@ def zones_from_strokes(img: np.ndarray, hw_prob: np.ndarray) -> list[Zone]:
     return zones
 
 
-def to_pdf(img: np.ndarray) -> bytes:
-    """The page as a one-page PDF sized to A4 (or the page's own proportions), for printing."""
+def to_pdf(img: np.ndarray | list[np.ndarray]) -> bytes:
+    """Pages as a PDF, each sized to A4 width (A4 for A4-shaped pages), for printing."""
     from io import BytesIO
     from PIL import Image
-    rgb = Image.fromarray(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
-    dpi = rgb.width / (210 / 25.4)
+    imgs = img if isinstance(img, list) else [img]
+    pages = [Image.fromarray(cv2.cvtColor(i, cv2.COLOR_BGR2RGB)) for i in imgs]
+    dpi = pages[0].width / (210 / 25.4)
     buf = BytesIO()
-    rgb.save(buf, "PDF", resolution=dpi)
+    pages[0].save(buf, "PDF", resolution=dpi, save_all=True, append_images=pages[1:])
     return buf.getvalue()

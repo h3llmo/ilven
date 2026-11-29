@@ -387,12 +387,22 @@ can be printed and done again. The page is never redrawn: outside zones every pi
 structure (long thin lines, dotted lines, box borders, filled shapes such as header bars) is kept; a "coloured ink only"
 zone removes coloured strokes over printed text. Zones are proposed by a local model or by the AI service (opt-in per
 account, admin-approved app), then adjusted by the user (move, resize, draw, delete).
-- `homework-cleaner` (Node): the user's own login only (no API keys); vault calls with that login (the photo as v1,
-  the cleaned page as a version `homework-cleaner/clean`; reopening a cleaned item gives back the photo); AI proposals
-  send a 1400 px JPEG; per-user AI choice in `/data/settings.json` keyed by an HMAC of the sub. No pages are kept.
-  Registers with Nevli (empty MCP server, no tools yet).
+- **Projects (2026-11-29, user's request):** work is a project (draft) of pages, so photos taken on a phone are finished
+  later, maybe on a laptop. Each uploaded photo is normalised (orientation, metadata stripped, ≤4000 px JPEG) and processed
+  at once in a background queue (one page at a time): corners → straightened → zones (AI if the user opted in, using the
+  login of the upload request, held in memory only; else, or if the AI fails or the login expired, the local model with a
+  note). The user then adjusts corners (re-processed) and zones (saved as edited), cleans each page, downloads one PDF of
+  the cleaned pages, and **finishes**: every page goes to the vault (photo v1, cleaned page `homework-cleaner/clean`;
+  pages taken from the vault get a version on their own item; resumable without duplicates) and the draft is deleted.
+  Drafts live on the app's volume, AES-256-GCM per user (key derived from the app's data key, a secret of its own),
+  directories named by an HMAC of the sub, each file bound (AAD) to user/project/page/kind. Retention
+  `HOMEWORK_DRAFT_DAYS` (60) after the last change; quota `HOMEWORK_QUOTA_BYTES` (1 GiB per user). Pages interrupted by a
+  restart are processed again (local model). Page addresses `#/p/<project>/<page>` survive reloads and sign-in.
+- `homework-cleaner` (Node): the user's own login only (no API keys); vault calls with that login; AI proposals send a
+  1400 px JPEG; per-user AI choice in `/data/settings.json` keyed by an HMAC of the sub. Registers with Nevli (empty MCP
+  server, no tools yet).
 - `homework-cleaner-engine` (Python, FastAPI): corners guess, straighten to 1654 px wide (A4 at 200 dpi when close to
-  A4), light flattening, local proposals, cleaning, A4 PDF. Internal network only (no internet), shared token, keeps
+  A4), light flattening, local proposals, cleaning, A4 PDF (one or several pages). Internal network only (no internet), shared token, keeps
   nothing. Local model: PHTI-WS (printed-hw-segmentation, MIT, Dutly et al. 2019): only its published Keras weights
   (pinned commit, checked SHA-256) converted to ONNX at image build; the project's prebuilt binary is never run.
 - Known limits (tested on 5 real pages): automatic corners fail on pages held in hand (the user drags them); local

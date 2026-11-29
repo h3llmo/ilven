@@ -3,7 +3,7 @@
  * boxes in a 0..1000 grid; they become zones in page fractions, padded because a model's coordinates are approximate.
  * They are proposals: the user checks them before anything is erased, and printed structure is kept even inside.
  */
-export interface Zone { x: number; y: number; w: number; h: number; mode: "clear" | "color"; review?: boolean; source?: "ai" | "local" }
+export interface Zone { x: number; y: number; w: number; h: number; mode: "clear" | "color"; review?: boolean; source?: "ai" | "local" | "user" }
 
 export const AI_INSTRUCTIONS = [
   "The image is a photographed school worksheet. Find every handwritten mark on it:",

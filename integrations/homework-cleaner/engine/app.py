@@ -112,6 +112,31 @@ async def pdf(req: Request, x_engine_token: str | None = Header(None)):
     return Response(engine.to_pdf(await image(req)), media_type="application/pdf")
 
 
+MAX_PAGES = 40
+
+
+@app.post("/pdf-pages")
+async def pdf_pages(req: Request, x_engine_token: str | None = Header(None)):
+    """Several pages in one PDF. Body: for each page, its length (4 bytes, big-endian) then its bytes."""
+    check(x_engine_token)
+    data = await req.body()
+    if len(data) > MAX_BYTES * 4:
+        raise HTTPException(413, "too large")
+    imgs, i = [], 0
+    try:
+        while i < len(data):
+            n = int.from_bytes(data[i:i + 4], "big")
+            if n <= 0 or i + 4 + n > len(data) or len(imgs) >= MAX_PAGES:
+                raise ValueError("pages: length-prefixed images, at most %d" % MAX_PAGES)
+            imgs.append(engine.decode(data[i + 4:i + 4 + n]))
+            i += 4 + n
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    if not imgs:
+        raise HTTPException(400, "no pages")
+    return Response(engine.to_pdf(imgs), media_type="application/pdf")
+
+
 @app.exception_handler(HTTPException)
 async def http_error(_req: Request, e: HTTPException):
     return JSONResponse({"error": "engine_error", "message": e.detail}, status_code=e.status_code)

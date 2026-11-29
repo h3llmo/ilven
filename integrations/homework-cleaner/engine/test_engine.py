@@ -126,6 +126,11 @@ class HttpTest(unittest.TestCase):
         self.assertEqual(r.headers["content-type"], "image/png")
         self.assertTrue(c.post("/pdf", content=body, headers=h).content.startswith(b"%PDF"))
         self.assertEqual(c.post("/corners", content=body, headers=h).json()["found"], False)
+        two = len(body).to_bytes(4, "big") + body + len(body).to_bytes(4, "big") + body
+        r = c.post("/pdf-pages", content=two, headers=h)
+        self.assertTrue(r.content.startswith(b"%PDF"))
+        self.assertEqual(r.content.count(b"/Type /Page\n") + r.content.count(b"/Type /Page\r") + r.content.count(b"/Type /Page "), 2)
+        self.assertEqual(c.post("/pdf-pages", content=two[:-5], headers=h).status_code, 400)
 
 
 if __name__ == "__main__":
