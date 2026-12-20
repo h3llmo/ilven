@@ -200,7 +200,7 @@ function renderDetail() {
   const sent = it.safe.find((x) => x.version === v.n);
   $<HTMLButtonElement>("dSafeSend").textContent = sent?.storedAt ? `v${v.n} is in the safe` : sent ? `Send v${v.n} to the safe again` : `Send v${v.n} to the safe`;
   $<HTMLButtonElement>("dSafeSend").disabled = !!sent?.storedAt;
-  $<HTMLInputElement>("dSafeTrash").checked = sent?.trashWhenStored ?? false;
+  $<HTMLInputElement>("dSafeTrash").checked = sent?.trashWhenStored ?? true; // default: the vault is a staging area
   $("dSafeLog").textContent = it.safe.length
     ? `Safe: ${it.safe.map((x) => `v${x.version} ${x.storedAt ? `stored (${when(x.storedAt)})` : `sent ${when(x.sentAt)}, waiting for the safe's receipt${x.trashWhenStored ? " (then removed from the vault)" : ""}`}`).join("; ")}`
     : safe.available && !safe.connected ? "Connect your safe in Settings to send files to it." : "";

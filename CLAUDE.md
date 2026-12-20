@@ -352,7 +352,7 @@ Integration `integrations/locke-vault/`: middleware between Locke (and other app
   one version with its SHA-256; table `safe_sends` keeps the receipt (HMAC-SHA256 of the SHA-256 under the receipt key,
   meaningless without it), size and dates, SHA-256 and name sealed. Receipts are checked every 5 minutes while files
   wait (and on demand); a version counts as stored once its receipt is listed (the safe's volume was opened). Optional
-  per send: trash the item from the vault once stored. Reconnecting to another service recomputes waiting receipts.
+  per send (ticked by default in the viewer; REST/MCP default off): trash the item from the vault once stored. Reconnecting to another service recomputes waiting receipts.
   From containers, the safe on this host sees the vault as the gateway of its own Docker network (here 172.19.0.1),
   which is the address to allow in the safe's service. e2e never contacts the real safe (lockout after failed tokens).
 - Public host `locke-vault.<domain>`: integrated systems keep their own name (`ILVEN_APP_HOSTS`; the gateway maps
