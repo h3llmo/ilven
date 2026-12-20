@@ -46,6 +46,27 @@
     </section>
 
     <section id="settings" hidden>
+      <div class="card" id="safeCard" hidden>
+        <h2>Safe</h2>
+        <p class="muted">A separate store with a much higher level of security than the vault. The vault can send files to it but
+          can never read them back, and doesn't know which volume they land in: they arrive in the folder of your service in
+          the safe, and are filed when that volume is opened. A file counts as stored once the safe gives its receipt: only
+          then is it safe to remove it from the vault.</p>
+        <p id="safeState"></p>
+        <form id="safeForm">
+          <p class="muted">In the safe, create a service for the vault (its address: the one the vault connects from), then
+            give here the two files the safe provides. <code>vraicrypt.json</code> is shown only once by the safe: keep it until
+            you've connected. To use a new token later, connect again with the new file.</p>
+          <label class="file">vraicrypt.json <input id="safeJson" type="file" accept=".json,application/json" required /></label>
+          <label class="file">vraicrypt-ca.crt <input id="safeCa" type="file" accept=".crt,.pem,.cer" /></label>
+          <button id="safeConnect">Connect</button>
+        </form>
+        <div class="row">
+          <button id="safeCheck" class="secondary" hidden>Check receipts now</button>
+          <button id="safeDisconnect" class="secondary danger" hidden>Disconnect</button>
+        </div>
+        <p id="safeMsg" class="muted"></p>
+      </div>
       <div class="card">
         <h2>iCloud Photos <span class="badge exp">experimental</span></h2>
         <p class="muted">Lets the vault read the photos of the albums you choose in your iCloud library (for example an album named "Locke"),
@@ -106,8 +127,13 @@
           <button id="dTrashVersion" class="secondary danger">Trash version</button>
           <button id="dTrash" class="danger">Trash item</button>
         </div>
+        <div id="dSafe" class="safebox" hidden>
+          <button id="dSafeSend" class="secondary">Send to the safe</button>
+          <label class="check"><input id="dSafeTrash" type="checkbox" /> Remove from the vault once the safe has it</label>
+        </div>
         <p id="dStatus" class="muted"></p>
         <div id="dPushes" class="muted"></div>
+        <div id="dSafeLog" class="muted"></div>
       </aside>
     </div>
   </dialog>

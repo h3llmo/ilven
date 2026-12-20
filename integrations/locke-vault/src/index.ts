@@ -9,6 +9,7 @@ import { badRequest, createCallerAuthenticator, createDb, createServer, env, env
 import { mountMcp, McpServer, toolResult } from "@ilven/common/mcp";
 import { Icloud, ICLOUD_MIGRATION } from "./icloud.ts";
 import { sniff } from "./sniff.ts";
+import { allowedOrigins, Safe } from "./safe.ts";
 import { makePreview, PREVIEW_SIZES, PREVIEW_TYPE, PreviewCache } from "./previews.ts";
 import { DmsSource, HttpSource, sourceConfigSchema, sourceQuerySchema, SourceRegistry } from "./sources.ts";
 import {
@@ -41,6 +42,9 @@ const ctx: VaultCtx = {
   dmsUrl: DMS_URL,
   sources,
 };
+
+// The safe (Vraicrypt): only the addresses the operator allows; none → the feature isn't offered.
+const safe = new Safe(ctx, db, master, allowedOrigins(env("VAULT_SAFE_URLS", "")));
 
 await retry("database", () => db.query("SELECT 1"));
 await migrate(db, [...MIGRATIONS, ICLOUD_MIGRATION]);
@@ -119,6 +123,31 @@ web.post(`${A}/items/:id/push`, async (req) => {
   return pushToDms(ctx, await auth(req), idParam(req.params), b.version);
 });
 
+// ---------- The safe: send-only partner storage, one connection (service token) per user ----------
+web.get(`${A}/safe`, async (req) => safe.status(await auth(req)));
+web.put(`${A}/safe`, async (req) => {
+  const c = await auth(req);
+  if (c.kind !== "identity") throw forbidden("Connect the safe from the vault page");
+  const b = z.object({ config: z.union([z.string().max(20_000), z.record(z.string(), z.unknown())]), ca: z.string().max(20_000).optional() }).parse(req.body);
+  let json: unknown = b.config;
+  if (typeof json === "string") { try { json = JSON.parse(json); } catch { throw badRequest("vraicrypt.json isn't valid JSON"); } }
+  return safe.connect(c, json, b.ca);
+});
+web.delete(`${A}/safe`, async (req) => {
+  const c = await auth(req);
+  if (c.kind !== "identity") throw forbidden("Disconnect the safe from the vault page");
+  return safe.disconnect(c);
+});
+web.post(`${A}/safe/check`, async (req) => {
+  const c = await auth(req);
+  await safe.check(c.sub);
+  return safe.status(c);
+});
+web.post(`${A}/items/:id/safe`, async (req) => {
+  const b = z.object({ version: z.int().min(1).optional(), trashWhenStored: z.boolean().optional() }).parse(req.body ?? {});
+  return safe.send(await auth(req), idParam(req.params), b);
+});
+
 web.get(`${A}/sources`, async (req) => ({ sources: await sources.list(await auth(req)) }));
 web.post(`${A}/sources/:source/query`, async (req) => {
   const c = await auth(req);
@@ -148,7 +177,7 @@ web.get(`${A}/sources/:source/items/:ref/content`, async (req, reply) => {
 
 web.get(`${A}/me`, async (req) => {
   const c = await auth(req);
-  return { isAdmin: c.kind === "identity" && c.isAdmin, experimental: { icloud: icloud ? await icloud.access(c.sub) : "unavailable" } };
+  return { isAdmin: c.kind === "identity" && c.isAdmin, safe: safe.available, experimental: { icloud: icloud ? await icloud.access(c.sub) : "unavailable" } };
 });
 
 // ---------- Experimental iCloud source: per-user access, connection and album ----------
@@ -202,6 +231,7 @@ mountMcp(mcp, "/mcp", async (req) => {
   const brief = (i: Awaited<ReturnType<typeof getItem>>) => ({
     id: i.id, title: i.title, origin: i.origin, versions: i.versions.length, currentVersion: i.currentVersion, size: i.size, updatedAt: i.updatedAt,
     savedToDocuments: i.pushes.map((p) => `v${p.version}`),
+    inSafe: i.safe.map((x) => `v${x.version} ${x.storedAt ? "stored" : "sent, waiting for the safe's receipt"}`),
   });
   const s = new McpServer({ name: "locke-vault", version: "0.1.0" });
   s.registerTool(
@@ -254,6 +284,16 @@ mountMcp(mcp, "/mcp", async (req) => {
     async ({ id, version }) => toolResult(() => pushToDms(ctx, need(), id, version)),
   );
   s.registerTool(
+    "send_to_safe",
+    {
+      title: "Send to the safe",
+      description: "Send one version of a staged file (latest by default) to the user's safe, a separate store with a higher level of security. The safe can't be read back from here; the file counts as stored once the safe confirms it (after its volume is opened). The file stays staged.",
+      inputSchema: { id: z.uuid(), version: z.int().min(1).optional() },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    async ({ id, version }) => toolResult(() => safe.send(need(), id, version ? { version } : {})),
+  );
+  s.registerTool(
     "trash_staged",
     { title: "Trash staged file", description: "Permanently delete a staged file and all its versions from the vault. Copies already saved to documents are kept.", inputSchema: { id: z.uuid() }, annotations: { readOnlyHint: false, destructiveHint: true } },
     async ({ id }) => toolResult(() => trashItem(ctx, need(), id)),
@@ -265,6 +305,9 @@ mountMcp(mcp, "/mcp", async (req) => {
   );
   return s;
 });
+
+// Receipts: files sent to the safe are marked stored once the safe lists them (when its volume is opened).
+if (safe.available) setInterval(() => void safe.checkAll(), 5 * 60_000).unref();
 
 await listen(web, 8080);
 await listen(mcp, 8081);

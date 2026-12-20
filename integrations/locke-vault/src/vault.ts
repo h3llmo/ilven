@@ -65,6 +65,26 @@ export const MIGRATIONS = [
     id: "002_previews",
     sql: "ALTER TABLE versions ADD COLUMN thumb_size bigint, ADD COLUMN display_size bigint;",
   },
+  {
+    // Versions sent to the safe (see safe.ts). receipt: HMAC of the file's SHA-256 under the user's receipt key (says
+    // nothing without it); the SHA-256 and name are sealed. filed_at: when the safe's receipt list showed it stored.
+    id: "003_safe",
+    sql: `
+    CREATE TABLE safe_sends (
+      id uuid PRIMARY KEY,
+      owner_sub text NOT NULL,
+      item_id uuid NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+      version int NOT NULL,
+      receipt text NOT NULL,
+      sealed text NOT NULL,
+      size bigint NOT NULL,
+      trash_when_stored boolean NOT NULL DEFAULT false,
+      sent_at timestamptz NOT NULL DEFAULT now(),
+      filed_at timestamptz,
+      UNIQUE (owner_sub, item_id, version)
+    );
+    CREATE INDEX safe_waiting ON safe_sends (owner_sub) WHERE filed_at IS NULL;`,
+  },
 ];
 
 export const label = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,40}$/);
@@ -209,7 +229,10 @@ export async function addVersion(ctx: VaultCtx, caller: Caller, itemId: string, 
 type ItemRow = { id: string; sealed: string; created_at: Date; updated_at: Date };
 type VersionRow = { id: string; item_id: string; n: number; parent: number | null; content_type: string; size: string; sealed: string; created_at: Date };
 
-function present(sub: string, key: UserKey, item: ItemRow, versions: VersionRow[], pushes: { version: number; dms_file_id: string; created_at: Date }[]) {
+type SafeRow = { item_id?: string; version: number; sent_at: Date; filed_at: Date | null; trash_when_stored: boolean };
+const SAFE_COLS = "item_id, version, sent_at, filed_at, trash_when_stored";
+
+function present(sub: string, key: UserKey, item: ItemRow, versions: VersionRow[], pushes: { version: number; dms_file_id: string; created_at: Date }[], safe: SafeRow[] = []) {
   const meta = key.openJson<ItemMeta>(item.sealed, aad.item(sub, item.id));
   const vs = versions
     .sort((a, b) => a.n - b.n)
@@ -227,6 +250,8 @@ function present(sub: string, key: UserKey, item: ItemRow, versions: VersionRow[
     updatedAt: item.updated_at,
     versions: vs,
     pushes: pushes.map((p) => ({ version: p.version, dmsFileId: p.dms_file_id, pushedAt: p.created_at })),
+    /** Versions sent to the safe; storedAt is set once the safe's receipt shows it stored in a volume. */
+    safe: safe.map((x) => ({ version: x.version, sentAt: x.sent_at, storedAt: x.filed_at, trashWhenStored: x.trash_when_stored })),
   };
 }
 
@@ -246,8 +271,9 @@ export async function listItems(ctx: VaultCtx, caller: Caller, opts: { limit: nu
     "SELECT item_id, version, dms_file_id, created_at FROM pushes WHERE item_id = ANY($1) AND owner_sub = $2 ORDER BY created_at",
     [ids, caller.sub],
   );
+  const { rows: safe } = await ctx.db.query<SafeRow>(`SELECT ${SAFE_COLS} FROM safe_sends WHERE item_id = ANY($1) AND owner_sub = $2 ORDER BY sent_at`, [ids, caller.sub]);
   return {
-    items: items.map((i) => present(caller.sub, key, i, versions.filter((v) => v.item_id === i.id), pushes.filter((p) => p.item_id === i.id))),
+    items: items.map((i) => present(caller.sub, key, i, versions.filter((v) => v.item_id === i.id), pushes.filter((p) => p.item_id === i.id), safe.filter((x) => x.item_id === i.id))),
     cursor: items.length === opts.limit ? items[items.length - 1]!.updated_at.toISOString() : null,
   };
 }
@@ -262,7 +288,8 @@ export async function getItem(ctx: VaultCtx, caller: Caller, id: string) {
     "SELECT version, dms_file_id, created_at FROM pushes WHERE item_id = $1 AND owner_sub = $2 ORDER BY created_at",
     [id, caller.sub],
   );
-  return present(caller.sub, key, rows[0], versions, pushes);
+  const { rows: safe } = await ctx.db.query<SafeRow>(`SELECT ${SAFE_COLS} FROM safe_sends WHERE item_id = $1 AND owner_sub = $2 ORDER BY sent_at`, [id, caller.sub]);
+  return present(caller.sub, key, rows[0], versions, pushes, safe);
 }
 
 export async function renameItem(ctx: VaultCtx, caller: Caller, id: string, title: string) {

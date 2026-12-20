@@ -1,0 +1,2 @@
+Throwaway certificates for unit tests only (safe.test.ts): a CA, a server certificate for 127.0.0.1
+signed by it (with its key), and an unrelated CA. Not used anywhere else.

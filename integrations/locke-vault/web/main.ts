@@ -5,7 +5,10 @@ type Item = {
   id: string; title: string; currentVersion: number; size: number; updatedAt: string;
   origin: { kind: "upload" } | { kind: "source"; source: string; ref: string; name: string };
   versions: Version[]; pushes: { version: number; dmsFileId: string; pushedAt: string }[];
+  safe: { version: number; sentAt: string; storedAt: string | null; trashWhenStored: boolean }[];
 };
+type SafeStatus = { available: false } | { available: true; allowed: string[]; connected: boolean; url?: string; name?: string | null; connectedAt?: string; waiting: number; stored: number };
+let safe: SafeStatus = { available: false };
 type Source = {
   id: string; available: boolean; name: string; description: string; status: "ready" | "needs_setup" | "not_allowed"; experimental: boolean;
   filters: { text: boolean; dateRange: boolean; favorite: boolean; collection: boolean; addedAfter: boolean };
@@ -57,7 +60,7 @@ function showTab(which: Tab) {
     $(t).hidden = which !== t;
   }
   if (which === "sources") void loadSources();
-  if (which === "settings") void loadSettings();
+  if (which === "settings") { void loadSettings(); void loadSafe(); }
 }
 $("tabStaged").onclick = () => showTab("staged");
 $("tabSources").onclick = () => showTab("sources");
@@ -92,6 +95,8 @@ function itemTile(it: Item) {
   badges.append(el("span", { className: "badge", textContent: `v${it.currentVersion}` }));
   if (it.versions.length > 1) badges.append(el("span", { className: "badge", textContent: `${it.versions.length} versions` }));
   if (it.pushes.length) badges.append(el("span", { className: "badge saved", textContent: "saved" }));
+  if (it.safe.some((x) => x.storedAt)) badges.append(el("span", { className: "badge safe", textContent: "in the safe" }));
+  else if (it.safe.length) badges.append(el("span", { className: "badge waiting", textContent: "sent to the safe" }));
   const origin = it.origin.kind === "source" ? `from ${it.origin.source}` : "uploaded";
   return el("div", { className: "tile" }, thumb, el("div", { className: "meta" },
     el("span", { className: "name", textContent: it.title, title: it.title }),
@@ -189,6 +194,16 @@ function renderDetail() {
     a.click();
   };
   $("dPushes").textContent = it.pushes.length ? `Saved to documents: ${it.pushes.map((p) => `v${p.version} (${when(p.pushedAt)})`).join(", ")}` : "";
+  // The safe: send, then the receipt (once the safe's volume is opened).
+  const connected = safe.available && safe.connected;
+  $("dSafe").hidden = !connected;
+  const sent = it.safe.find((x) => x.version === v.n);
+  $<HTMLButtonElement>("dSafeSend").textContent = sent?.storedAt ? `v${v.n} is in the safe` : sent ? `Send v${v.n} to the safe again` : `Send v${v.n} to the safe`;
+  $<HTMLButtonElement>("dSafeSend").disabled = !!sent?.storedAt;
+  $<HTMLInputElement>("dSafeTrash").checked = sent?.trashWhenStored ?? false;
+  $("dSafeLog").textContent = it.safe.length
+    ? `Safe: ${it.safe.map((x) => `v${x.version} ${x.storedAt ? `stored (${when(x.storedAt)})` : `sent ${when(x.sentAt)}, waiting for the safe's receipt${x.trashWhenStored ? " (then removed from the vault)" : ""}`}`).join("; ")}`
+    : safe.available && !safe.connected ? "Connect your safe in Settings to send files to it." : "";
 }
 
 async function openDetail(id: string) {
@@ -221,6 +236,21 @@ $("dPush").onclick = () => act(async () => {
   await api(auth, "POST", `${A}/items/${current!.id}/push`, { version: selectedN });
   await refreshDetail(`v${selectedN} saved to your documents. It stays staged until you trash it.`);
 });
+$("dSafeSend").onclick = () => act(async () => {
+  $("dStatus").textContent = "Sending to the safe…";
+  const r = await api<{ stored: boolean }>(auth, "POST", `${A}/items/${current!.id}/safe`, { version: selectedN, trashWhenStored: $<HTMLInputElement>("dSafeTrash").checked });
+  const trash = $<HTMLInputElement>("dSafeTrash").checked;
+  if (r.stored && trash) {
+    $<HTMLDialogElement>("detail").close();
+    await Promise.all([loadItems(), loadQuota(), loadSafe()]);
+    $("stagedStatus").textContent = `"${current!.title}" was already in the safe: it's removed from the vault.`;
+    return;
+  }
+  await loadSafe();
+  await refreshDetail(r.stored
+    ? `v${selectedN} is in the safe.`
+    : `v${selectedN} received by the safe (encrypted). It will be stored when the safe's volume is opened${trash ? ", then removed from the vault" : ""}.`);
+});
 $("dTrashVersion").onclick = () => act(async () => {
   if (!confirm(`Permanently delete version ${selectedN}?`)) return;
   current = await api<Item>(auth, "DELETE", `${A}/items/${current!.id}/versions/${selectedN}`);
@@ -237,7 +267,9 @@ $("dUndo").onclick = () => act(async () => {
 });
 $("dTrash").onclick = () => act(async () => {
   const saved = current!.pushes.length ? " Copies saved to your documents are kept." : " It was never saved to your documents.";
-  if (!confirm(`Permanently delete "${current!.title}" and all its versions?${saved}`)) return;
+  const waiting = current!.safe.some((x) => !x.storedAt) && !current!.safe.some((x) => x.storedAt)
+    ? " It was sent to the safe but the safe hasn't confirmed storing it yet: keep it until the safe's receipt arrives." : "";
+  if (!confirm(`Permanently delete "${current!.title}" and all its versions?${saved}${waiting}`)) return;
   await api(auth, "DELETE", `${A}/items/${current!.id}`);
   $<HTMLDialogElement>("detail").close();
   await Promise.all([loadItems(), loadQuota()]);
@@ -464,6 +496,44 @@ async function loadAdmin() {
   }));
 }
 
+// ---- Settings: the safe ----
+const safeMsg = (m: string) => ($("safeMsg").textContent = m);
+async function loadSafe() {
+  safe = await api<SafeStatus>(auth, "GET", `${A}/safe`).catch(() => ({ available: false }) as SafeStatus);
+  $("safeCard").hidden = !safe.available;
+  if (!safe.available) return;
+  $("safeState").textContent = safe.connected
+    ? `Connected${safe.name ? ` to the service "${safe.name}"` : ""} at ${safe.url} since ${when(safe.connectedAt!)}. ${safe.stored} file${safe.stored === 1 ? "" : "s"} stored, ${safe.waiting} waiting for the safe's receipt.`
+    : `Not connected. This server can send to: ${safe.allowed.join(", ")}.`;
+  $("safeCheck").hidden = !safe.connected || !safe.waiting;
+  $("safeDisconnect").hidden = !safe.connected;
+  $<HTMLButtonElement>("safeConnect").textContent = safe.connected ? "Connect again (new token)" : "Connect";
+}
+$("safeForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const json = $<HTMLInputElement>("safeJson").files?.[0];
+  const ca = $<HTMLInputElement>("safeCa").files?.[0];
+  if (!json) return;
+  safeMsg("Connecting…");
+  try {
+    if (json.size > 20_000 || (ca && ca.size > 20_000)) throw new Error("These files are too large to be the safe's files.");
+    await api(auth, "PUT", `${A}/safe`, { config: await json.text(), ...(ca ? { ca: await ca.text() } : {}) });
+    ($("safeForm") as HTMLFormElement).reset();
+    safeMsg("Connected: the safe accepted the token. You can now send files from an item's details.");
+  } catch (err) { safeMsg(errMsg(err)); }
+  await loadSafe();
+};
+$("safeCheck").onclick = async () => {
+  safeMsg("Checking…");
+  try { await api(auth, "POST", `${A}/safe/check`, {}); safeMsg(""); } catch (err) { safeMsg(errMsg(err)); }
+  await Promise.all([loadSafe(), loadItems(), loadQuota()]);
+};
+$("safeDisconnect").onclick = async () => {
+  if (!confirm("Disconnect the safe? Files already sent stay in the safe; receipts of those still waiting can't be checked until you connect again.")) return;
+  try { await api(auth, "DELETE", `${A}/safe`); safeMsg("Disconnected."); } catch (err) { safeMsg(errMsg(err)); }
+  await loadSafe();
+};
+
 // ---- Optional Ilven assistant (the vault works fully without it) ----
 async function setupIlven() {
   try {
@@ -491,5 +561,5 @@ async function setupIlven() {
   document.head.append(script);
 }
 
-await Promise.all([loadItems(), loadQuota()]);
+await Promise.all([loadItems(), loadQuota(), loadSafe()]);
 void setupIlven();

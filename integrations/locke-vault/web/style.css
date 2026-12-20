@@ -72,3 +72,8 @@ aside h3 { font-size: 14px; margin: 10px 0 6px; }
 .req { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .req span { flex: 1; min-width: 160px; }
 .checks { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 12px; } .checks .check { font-size: 14px; color: inherit; min-height: 32px; }
+
+.badge.safe { background: #e3f4e8; color: #1f7a3d; }
+.badge.waiting { background: #fff4d6; color: #8a5a00; }
+.safebox { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; padding-top: 10px; border-top: 1px solid var(--line, #e4e4ec); }
+label.file { display: flex; gap: 8px; align-items: center; margin: 6px 0; font-size: 14px; }

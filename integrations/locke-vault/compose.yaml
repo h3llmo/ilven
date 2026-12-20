@@ -75,6 +75,9 @@ services:
       # Unreachable sources are shown as unavailable, so removing an app never breaks the vault.
       VAULT_SOURCES: ${VAULT_SOURCES:-[{"id":"pilot","url":"http://app-pilot:8080/apps/pilot/api/vault-source"}]}
       # Experimental iCloud Photos source (sidecar below); per-user access is granted by an admin in the vault.
+      # The safe (Vraicrypt, send-only partner storage): the only addresses users may connect to, space separated
+      # (e.g. https://192.168.1.14:8091). Empty: the safe isn't offered.
+      VAULT_SAFE_URLS: ${VAULT_SAFE_URLS:-}
       ICLOUD_URL: http://locke-vault-icloud:8000
       ICLOUD_TOKEN_FILE: /run/vault-secrets/icloud/token
     volumes:

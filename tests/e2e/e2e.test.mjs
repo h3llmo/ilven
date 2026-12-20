@@ -256,7 +256,7 @@ test("delegated keys: issued only to a registered app with the user's live login
 test("vault: registered with Nevli, MCP tools discovered, viewer served, MCP needs an API key", async () => {
   await until("vault registered", async () => (await call(null, "GET", "/nevli/api/apps")).data.some?.((a) => a.id === "locke-vault"));
   const vault = (await call(admin, "GET", "/nevli/api/admin/apps")).data.find((a) => a.id === "locke-vault");
-  assert.deepEqual(vault.tools.map((t) => t.name).sort(), ["get_staged", "list_sources", "list_staged", "save_to_documents", "search_source", "stage_from_source", "trash_staged", "trash_version"]);
+  assert.deepEqual(vault.tools.map((t) => t.name).sort(), ["get_staged", "list_sources", "list_staged", "save_to_documents", "search_source", "send_to_safe", "stage_from_source", "trash_staged", "trash_version"]);
   for (const t of ["trash_staged", "trash_version"]) assert.equal(vault.tools.find((x) => x.name === t).annotations.destructiveHint, true, t);
   const def = (await call(admin, "GET", "/nevli/api/admin/apps/locke-vault/presets")).data.find((p) => p.isDefault);
   assert.deepEqual(def.tools, [], "a new app's default preset is empty");
@@ -406,6 +406,36 @@ test("vault: source collections and \"new since\" (workflows), rollback of the l
   } finally {
     for (const f of [a, b, c]) await call(alice, "DELETE", `/dms/api/files/${f.id}`);
   }
+});
+
+test("vault: the safe is offered only for the server's allowed addresses; connection checked; nothing sent unconnected", async () => {
+  // Never connects to a real safe: a wrong token there counts toward its lockout.
+  assert.equal((await call(null, "GET", `${V}/safe`)).status, 401);
+  const st = (await call(alice, "GET", `${V}/safe`)).data;
+  assert.equal((await call(alice, "GET", `${V}/me`)).data.safe, st.available);
+  const up = await (await raw(alice, "POST", `${V}/items?title=${encodeURIComponent("Safe test")}`, PNG)).json();
+  assert.deepEqual(up.safe, []);
+  if (!st.available) {
+    assert.equal((await call(alice, "POST", `${V}/items/${up.id}/safe`, {})).status, 404);
+  } else {
+    assert.equal(st.connected, false);
+    // Only the allowed addresses: not an internal service, not plain http; every field required.
+    const ca = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+    for (const config of [
+      { url: "https://nevli:3001", token: "t", receipt_key: "00".repeat(32) },
+      { url: st.allowed[0].replace("https:", "http:"), token: "t", receipt_key: "00".repeat(32) },
+      { url: st.allowed[0] },
+      "not json",
+    ]) {
+      const r = await call(alice, "PUT", `${V}/safe`, { config, ca });
+      assert.equal(r.status, 400, JSON.stringify(config));
+    }
+    const notConnected = await call(alice, "POST", `${V}/items/${up.id}/safe`, {});
+    assert.equal(notConnected.status, 409);
+    assert.equal(notConnected.data.error, "safe_not_connected");
+    assert.equal((await call(admin, "POST", `${V}/items/${up.id}/safe`, {})).status, 409, "another user: not connected either");
+  }
+  await call(alice, "DELETE", `${V}/items/${up.id}`);
 });
 
 test("vault: experimental iCloud source is off by default, per user, admin-approved, sidecar private", async () => {
