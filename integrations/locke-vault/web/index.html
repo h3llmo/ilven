@@ -24,6 +24,18 @@
         <p class="muted">Your encrypted staging area. Files stay here while apps work on them; save the version you want to your documents.</p>
         <label class="button">Upload<input id="upload" type="file" accept="image/*,application/pdf" multiple hidden /></label>
       </div>
+      <div id="bulk" class="bulk" hidden>
+        <button id="selAll" class="secondary">Select all</button>
+        <span id="selCount" class="muted"></span>
+        <span id="bulkActs" class="row" hidden>
+          <span id="bulkSafeBox" class="row" hidden>
+            <button id="bulkSafe">Send to the safe</button>
+            <label class="check"><input id="bulkSafeTrash" type="checkbox" checked /> remove from the vault once the safe has it</label>
+          </span>
+          <button id="bulkDelete" class="secondary danger">Delete</button>
+          <button id="selNone" class="link">Clear selection</button>
+        </span>
+      </div>
       <p id="stagedStatus" class="muted"></p>
       <div id="items" class="grid"></div>
       <button id="moreItems" class="secondary" hidden>Load more</button>

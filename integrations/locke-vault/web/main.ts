@@ -90,7 +90,6 @@ let itemsCursor: string | null = null;
 function itemTile(it: Item) {
   const v = it.versions[it.versions.length - 1]!;
   const thumb = preview(versionUrl(it, v, "thumb"), v.contentType, it.title);
-  thumb.onclick = () => openDetail(it.id);
   const badges = el("div");
   badges.append(el("span", { className: "badge", textContent: `v${it.currentVersion}` }));
   if (it.versions.length > 1) badges.append(el("span", { className: "badge", textContent: `${it.versions.length} versions` }));
@@ -98,7 +97,13 @@ function itemTile(it: Item) {
   if (it.safe.some((x) => x.storedAt)) badges.append(el("span", { className: "badge safe", textContent: "in the safe" }));
   else if (it.safe.length) badges.append(el("span", { className: "badge waiting", textContent: "sent to the safe" }));
   const origin = it.origin.kind === "source" ? `from ${it.origin.source}` : "uploaded";
-  return el("div", { className: "tile" }, thumb, el("div", { className: "meta" },
+  // Selection: the box on the thumbnail; once something is selected, a click on a thumbnail selects too.
+  thumb.onclick = () => (selected.size ? toggle(it.id) : openDetail(it.id));
+  const box = document.createElement("input");
+  box.type = "checkbox"; box.checked = selected.has(it.id); box.title = "Select";
+  box.setAttribute("aria-label", `Select "${it.title}"`);
+  box.onchange = () => toggle(it.id);
+  return el("div", { className: selected.has(it.id) ? "tile sel" : "tile" }, el("label", { className: "pick" }, box), thumb, el("div", { className: "meta" },
     el("span", { className: "name", textContent: it.title, title: it.title }),
     badges,
     el("span", { className: "sub", textContent: `${origin} · ${fmt(it.size)} · ${when(it.updatedAt)}` })));
@@ -108,7 +113,74 @@ function renderItems() {
   const g = $("items");
   g.replaceChildren(...(items.length ? items.map(itemTile) : [el("p", { className: "empty", textContent: "Nothing staged yet. Upload a file or stage one from a source." })]));
   $("moreItems").hidden = !itemsCursor;
+  renderBulk();
 }
+
+// ---- Selection and bulk actions (each one runs the item's own API call, one item at a time) ----
+const selected = new Set<string>();
+let bulkBusy = false;
+function toggle(id: string) {
+  if (selected.has(id)) selected.delete(id); else selected.add(id);
+  renderItems();
+}
+const allSelected = () => items.length > 0 && !itemsCursor && items.every((i) => selected.has(i.id));
+function renderBulk() {
+  for (const id of selected) if (!items.some((i) => i.id === id)) selected.delete(id); // gone (trashed, stored and removed…)
+  $("bulk").hidden = !items.length;
+  $("selCount").textContent = selected.size ? `${selected.size} selected` : "";
+  $("selAll").textContent = allSelected() ? "Unselect all" : "Select all";
+  $("bulkActs").hidden = !selected.size;
+  $("bulkSafeBox").hidden = !(safe.available && safe.connected);
+  for (const b of ["selAll", "bulkSafe", "bulkDelete", "selNone"]) $<HTMLButtonElement>(b).disabled = bulkBusy;
+}
+$("selAll").onclick = async () => {
+  if (allSelected()) { selected.clear(); renderItems(); return; }
+  // "All" means all staged items, not only the loaded page.
+  $<HTMLButtonElement>("selAll").disabled = true;
+  try { while (itemsCursor) await loadItems(true); } catch (e) { $("stagedStatus").textContent = errMsg(e); }
+  for (const i of items) selected.add(i.id);
+  renderItems();
+};
+$("selNone").onclick = () => { selected.clear(); renderItems(); };
+
+async function bulk(verb: string, run: (it: Item) => Promise<unknown>) {
+  const chosen = items.filter((i) => selected.has(i.id));
+  bulkBusy = true; renderBulk();
+  const failed: string[] = [];
+  for (const [n, it] of chosen.entries()) {
+    $("stagedStatus").textContent = `${verb} ${n + 1}/${chosen.length}…`;
+    try { await run(it); selected.delete(it.id); } catch (e) { failed.push(`"${it.title}": ${errMsg(e)}`); }
+  }
+  bulkBusy = false;
+  await Promise.all([loadItems(), loadQuota(), loadSafe()]);
+  return { done: chosen.length - failed.length, failed };
+}
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const failures = (f: string[]) => (f.length ? ` ${plural(f.length, "item")} failed (still selected): ${f.join("; ")}` : "");
+
+$("bulkDelete").onclick = async () => {
+  const chosen = items.filter((i) => selected.has(i.id));
+  const waiting = chosen.filter((i) => i.safe.length && !i.safe.some((x) => x.storedAt)).length;
+  const warn = waiting ? ` ${plural(waiting, "item")} sent to the safe ${waiting === 1 ? "hasn't" : "haven't"} been confirmed stored yet.` : "";
+  if (!confirm(`Permanently delete ${plural(chosen.length, "item")} and all their versions?${warn} Copies saved to your documents are kept.`)) return;
+  const r = await bulk("Deleting", (it) => api(auth, "DELETE", `${A}/items/${it.id}`));
+  $("stagedStatus").textContent = `${plural(r.done, "item")} deleted.${failures(r.failed)}`;
+};
+$("bulkSafe").onclick = async () => {
+  const trash = $<HTMLInputElement>("bulkSafeTrash").checked;
+  let stored = 0;
+  // The current (latest) version of each item.
+  const r = await bulk("Sending to the safe", async (it) => {
+    const x = await api<{ stored: boolean }>(auth, "POST", `${A}/items/${it.id}/safe`, { version: it.currentVersion, trashWhenStored: trash });
+    if (x.stored) stored++;
+  });
+  const waiting = r.done - stored;
+  const parts = [
+    waiting ? `${plural(waiting, "item")} received by the safe (encrypted), stored when the safe's volume is opened${trash ? ", then removed from the vault" : ""}.` : "",
+    stored ? `${plural(stored, "item")} already in the safe${trash ? ": removed from the vault" : ""}.` : "",
+  ];
+  $("stagedStatus").textContent = `${parts.filter(Boolean).join(" ")}${failures(r.failed)}`.trim();
+};
 
 async function loadItems(more = false) {
   const url = `${A}/items?limit=48${more && itemsCursor ? `&cursor=${encodeURIComponent(itemsCursor)}` : ""}`;
@@ -498,6 +570,7 @@ const safeMsg = (m: string) => ($("safeMsg").textContent = m);
 async function loadSafe() {
   safe = await api<SafeStatus>(auth, "GET", `${A}/safe`).catch(() => ({ available: false }) as SafeStatus);
   $("safeCard").hidden = !safe.available;
+  renderBulk();
   if (!safe.available) return;
   $("safeState").textContent = safe.connected
     ? `Connected${safe.name ? ` to the service "${safe.name}"` : ""} at ${safe.url} since ${when(safe.connectedAt!)}. ${safe.stored} file${safe.stored === 1 ? "" : "s"} stored, ${safe.waiting} waiting for the safe's receipt.`
