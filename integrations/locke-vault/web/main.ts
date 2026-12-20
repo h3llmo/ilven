@@ -238,6 +238,7 @@ function renderDetail() {
   const v = it.versions.find((x) => x.n === selectedN) ?? it.versions[it.versions.length - 1]!;
   selectedN = v.n;
   $<HTMLInputElement>("dTitle").value = it.title;
+  $("dRename").hidden = true;
   $("dOrigin").textContent = it.origin.kind === "source" ? `Staged from ${it.origin.source}: ${it.origin.name}` : "Uploaded";
   const compare = $<HTMLInputElement>("compare");
   const prev = it.versions.find((x) => x.n === v.parent) ?? it.versions.filter((x) => x.n < v.n).pop();
@@ -245,18 +246,26 @@ function renderDetail() {
   const viewer = $("viewer");
   viewer.replaceChildren(...(compare.checked && prev ? [figure(it, prev), figure(it, v)] : [figure(it, v)]));
   $("versions").replaceChildren(
-    ...[...it.versions].reverse().map((x) =>
-      el("li", { className: x.n === v.n ? "sel" : "", onclick: () => { selectedN = x.n; renderDetail(); } },
-        `v${x.n} · ${x.app} / ${x.operation}`,
-        el("small", { textContent: `${when(x.createdAt)} · ${fmt(x.size)}${x.note ? ` · ${x.note}` : ""}` })),
-    ),
+    ...[...it.versions].reverse().map((x) => {
+      const chips = el("span", { className: "chips" });
+      if (it.pushes.some((p) => p.version === x.n)) chips.append(el("span", { className: "badge saved", textContent: "saved" }));
+      const s = it.safe.find((y) => y.version === x.n);
+      if (s) chips.append(el("span", { className: `badge ${s.storedAt ? "safe" : "waiting"}`, textContent: s.storedAt ? "in the safe" : "sent to the safe" }));
+      return el("li", { className: x.n === v.n ? "sel" : "", onclick: () => { selectedN = x.n; $("dStatus").textContent = ""; renderDetail(); } },
+        el("span", { className: "vline" }, el("b", { textContent: `v${x.n}` }), ` ${x.operation}`, chips),
+        el("small", { textContent: `${x.app} · ${when(x.createdAt)} · ${fmt(x.size)}${x.note ? ` · ${x.note}` : ""}` }));
+    }),
   );
-  $<HTMLButtonElement>("dPush").textContent = `Save v${v.n} to documents`;
+  $("dVerTitle").textContent = `Version ${v.n}${v.n === it.currentVersion ? " (latest)" : ""}`;
+  const pushed = it.pushes.filter((p) => p.version === v.n);
+  const push = $<HTMLButtonElement>("dPush");
+  push.textContent = pushed.length ? "Save to documents again" : "Save to documents";
+  push.className = pushed.length ? "secondary" : "";
   $<HTMLButtonElement>("dTrashVersion").disabled = it.versions.length === 1;
   const last = it.versions[it.versions.length - 1]!;
   const undo = $<HTMLButtonElement>("dUndo");
   undo.disabled = it.versions.length === 1;
-  undo.textContent = it.versions.length > 1 ? `Undo ${last.operation}` : "Undo last step";
+  undo.textContent = it.versions.length > 1 ? `Undo ${last.operation} (v${last.n})` : "Undo last step";
   const dl = $<HTMLAnchorElement>("dDownload");
   dl.onclick = async (e) => {
     e.preventDefault();
@@ -265,21 +274,29 @@ function renderDetail() {
     const a = el("a", { href: u, download: `${it.title}-v${v.n}` });
     a.click();
   };
-  $("dPushes").textContent = it.pushes.length ? `Saved to documents: ${it.pushes.map((p) => `v${p.version} (${when(p.pushedAt)})`).join(", ")}` : "";
   // The safe: send, then the receipt (once the safe's volume is opened).
   const connected = safe.available && safe.connected;
   $("dSafe").hidden = !connected;
   const sent = it.safe.find((x) => x.version === v.n);
-  $<HTMLButtonElement>("dSafeSend").textContent = sent?.storedAt ? `v${v.n} is in the safe` : sent ? `Send v${v.n} to the safe again` : `Send v${v.n} to the safe`;
-  $<HTMLButtonElement>("dSafeSend").disabled = !!sent?.storedAt;
+  const send = $<HTMLButtonElement>("dSafeSend");
+  send.textContent = sent?.storedAt ? "In the safe ✓" : sent ? "Send to the safe again" : "Send to the safe";
+  send.disabled = !!sent?.storedAt;
   $<HTMLInputElement>("dSafeTrash").checked = sent?.trashWhenStored ?? true; // default: the vault is a staging area
-  $("dSafeLog").textContent = it.safe.length
-    ? `Safe: ${it.safe.map((x) => `v${x.version} ${x.storedAt ? `stored (${when(x.storedAt)})` : `sent ${when(x.sentAt)}, waiting for the safe's receipt${x.trashWhenStored ? " (then removed from the vault)" : ""}`}`).join("; ")}`
-    : safe.available && !safe.connected ? "Connect your safe in Settings to send files to it." : "";
+  $<HTMLInputElement>("dSafeTrash").closest("label")!.hidden = !!sent?.storedAt;
+  // What happened to this version, one short line each.
+  const info: string[] = [];
+  if (pushed.length) info.push(`Saved to documents ${when(pushed[pushed.length - 1]!.pushedAt)}`);
+  if (sent?.storedAt) info.push(`Stored in the safe ${when(sent.storedAt)}`);
+  else if (sent) info.push(`Sent to the safe ${when(sent.sentAt)}. Waiting for its receipt (when the safe's volume is opened)${sent.trashWhenStored ? ", then removed from the vault" : ""}`);
+  if (safe.available && !safe.connected) info.push("Connect your safe in Settings to send files to it.");
+  $("dInfo").replaceChildren(...info.map((t) => el("li", { textContent: t })));
 }
 
+$("dTitle").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); if (!$("dRename").hidden) $("dRename").click(); } };
+$("dTitle").oninput = () => { $("dRename").hidden = $<HTMLInputElement>("dTitle").value.trim() === (current?.title ?? ""); };
 async function openDetail(id: string) {
   current = await api<Item>(auth, "GET", `${A}/items/${id}`);
+  $("dRename").hidden = true;
   selectedN = current.currentVersion;
   $<HTMLInputElement>("compare").checked = false;
   $("dStatus").textContent = "";
