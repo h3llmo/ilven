@@ -240,16 +240,13 @@ $("dSafeSend").onclick = () => act(async () => {
   $("dStatus").textContent = "Sending to the safe…";
   const r = await api<{ stored: boolean }>(auth, "POST", `${A}/items/${current!.id}/safe`, { version: selectedN, trashWhenStored: $<HTMLInputElement>("dSafeTrash").checked });
   const trash = $<HTMLInputElement>("dSafeTrash").checked;
-  if (r.stored && trash) {
-    $<HTMLDialogElement>("detail").close();
-    await Promise.all([loadItems(), loadQuota(), loadSafe()]);
-    $("stagedStatus").textContent = `"${current!.title}" was already in the safe: it's removed from the vault.`;
-    return;
-  }
-  await loadSafe();
-  await refreshDetail(r.stored
-    ? `v${selectedN} is in the safe.`
-    : `v${selectedN} received by the safe (encrypted). It will be stored when the safe's volume is opened${trash ? ", then removed from the vault" : ""}.`);
+  // Sent: back to the list, where the item's badge shows it (or it's gone, if already stored and set to leave).
+  $<HTMLDialogElement>("detail").close();
+  await Promise.all([loadItems(), loadQuota(), loadSafe()]);
+  const t = `"${current!.title}" v${selectedN}`;
+  $("stagedStatus").textContent = r.stored
+    ? trash ? `${t} was already in the safe: it's removed from the vault.` : `${t} is in the safe.`
+    : `${t} received by the safe (encrypted). It will be stored when the safe's volume is opened${trash ? ", then removed from the vault" : ""}.`;
 });
 $("dTrashVersion").onclick = () => act(async () => {
   if (!confirm(`Permanently delete version ${selectedN}?`)) return;
